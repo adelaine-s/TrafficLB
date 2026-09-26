@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"sync"
+	"time"
 )
 
 type LoadBalancer struct {
@@ -13,9 +15,9 @@ type LoadBalancer struct {
 }
 
 type ServerMetadata struct {
-	Operational bool
-	CurrentLoad int32
-	MaxLoad int32
+	operational bool
+	currentLoad int32
+	maxLoad int32
 }
 
 //POST /server
@@ -66,9 +68,67 @@ func (lb *LoadBalancer) handleDeregisterServer(w http.ResponseWriter, r *http.Re
 
 //TODO: 
 // processs request
-// proxy request
-// routing algorithm (least connections)
+
+
+// proxy request + retries
+
+
+// routing algorithm (least connections) 
+func (lb *LoadBalancer) chooseServer() {
+
+}
+
+
 // poll server health and load
+func (lb *LoadBalancer) pollServerHealth() {
+	for{
+		for s := range lb.Servers{
+			url := fmt.Sprintf(`http://%s/health`, s)
+            resp, err := http.Get(url)
+
+			if err != nil {
+				fmt.Printf("Failed to reach server %s: %v", s, err); continue
+			}
+			
+			lb.mu.RLock()
+			if resp.StatusCode == http.StatusServiceUnavailable {
+				lb.Servers["address"].operational = false
+			}
+			lb.Servers["address"].operational = true
+			lb.mu.RUnlock()
+		}
+		time.Sleep(500*time.Millisecond)
+	}
+}
+
+func (lb *LoadBalancer) pollServerLoad() {
+	for {
+		for s := range lb.Servers {
+			url := fmt.Sprintf(`http://%s/queuestat`, s)
+			res, err := http.Get(url)
+
+			if err != nil || res.StatusCode != http.StatusOK {
+				fmt.Println("Failed to reach server"); continue
+			}
+
+			var status map[string]interface{}
+			
+			parsed := json.NewDecoder(res.Body).Decode(&status)
+
+			if parsed != nil {
+				log.Printf("Failed to parse response, %v", err); continue
+			}
+
+			res.Body.Close()
+
+			lb.mu.Lock()
+			lb.Servers[s].currentLoad = status["CurrentRequest"].(int32)
+			lb.Servers[s].maxLoad = status["MaxInQueue"].(int32)
+			lb.mu.Unlock()
+		}
+		time.Sleep(500*time.Millisecond)
+	}
+}
 
 
 func SetupLoadBalancer() {
@@ -81,6 +141,9 @@ func SetupLoadBalancer() {
 	//handle routes
 	mux.HandleFunc("POST /server", lb.handleRegisterServer)
 	mux.HandleFunc("DELETE /server", lb.handleDeregisterServer)
+
+	go lb.pollServerHealth()
+	go lb.pollServerLoad()
 
 	err := http.ListenAndServe(":8090", mux)
 	
