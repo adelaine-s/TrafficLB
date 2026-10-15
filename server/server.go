@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 type Server struct {
@@ -91,32 +94,48 @@ func (s *Server) processQueue() {
 }
 
 //register with the load balancer
-func (s *Server) registerWithLb(){
-	const port = 3001	//a static variable for now
-	_, err := http.Post("http://localhost:8090/server", "application/json", strings.NewReader(`{"address":"localhost:8090"}`))
+func registerWithLb(port, lb_port string, server_name, lb_host string) {
+	body := fmt.Sprintf(`{"address":"%s:%s"}`, server_name, port)
+	url := fmt.Sprintf("http://%s:%s/server", lb_host, lb_port)
+
+	res, err := http.Post(url, "application/json", strings.NewReader(body))
 
 	if err != nil {
 		log.Println("Failed to register with load balancer, error: ", err)
 	}
 
-	log.Println("Successfully registered with load balancer on port ", port)
+	defer res.Body.Close()
+	log.Println("Successfully registered with load balancer on port ", lb_port)
 }
 
 
 //deregister from the load balancer
-func (s *Server) deregisterFromLb() {
-	const port = 3001	//a static variable for now
-	_, err := http.NewRequest("DELETE", "http://localhost:8090/server", strings.NewReader(`{"address":"localhost:8090"}`))
+func deregisterFromLb(port, lb_port string, server_name, lb_host string) {
+	body := fmt.Sprintf(`{"address":"%s:%s"}`, server_name, port)
+	url := fmt.Sprintf("http://%s:%s/server", lb_host, lb_port)
+
+	res, err := http.NewRequest("DELETE", url, strings.NewReader(body))
 
 	if err != nil {
 		log.Println("Failed to deregister from load balancer, error: ", err)
 	}
 
-	log.Println("Successfully deregistered from load balancer on port ", port)
+	defer res.Body.Close()
+	log.Println("Successfully deregistered from load balancer on port ", lb_port)
 }
 
+func sigHandler(sigs chan os.Signal, port string, lb_port string,  server_name, lb_host string){
+	<-sigs
+	fmt.Printf("Exiting from server")
+	deregisterFromLb(port, lb_port, server_name, lb_host)
+	os.Exit(0)
+}
 
 func SetupServer() {
+	port := os.Getenv("PORT")
+	lb_port := os.Getenv("LB_PORT")
+	server_name := os.Getenv("SERVER_NAME")
+	lb_host := os.Getenv("LB_HOST")
 
 	server := &Server{
 		RequestQueue: make(chan struct{}, 2),
@@ -125,18 +144,25 @@ func SetupServer() {
 		Operational: true,
 	}
 
+	registerWithLb(port, lb_port, server_name, lb_host)
+
 	//initialize server
 	mux := http.NewServeMux()
-	log.Println("Starting development server on port :3001")
+	//log.Println("Starting development server on port :3001")
 
 	//handler routes
-	mux.HandleFunc("/health", server.handleHealthCheck)
+	mux.HandleFunc("GET /health", server.handleHealthCheck)
 	mux.HandleFunc("GET /queuestat", server.handleQueueStatus)
 	mux.HandleFunc("GET /enqueue", server.handleRequestQueue)
 
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT)
+	go sigHandler(sigs, port, lb_port, server_name, lb_host)
+
 	go server.processQueue()
 
-	err := http.ListenAndServe(":3001", mux)
+	addr := ":" + port 
+	err := http.ListenAndServe(addr, mux)
 	
 	if err != nil {
 		log.Fatalln("Server failed to start: ", err)

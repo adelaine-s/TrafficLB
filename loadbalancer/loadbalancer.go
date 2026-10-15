@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"sync"
 	"time"
 )
@@ -23,6 +22,7 @@ type LoadBalancer struct {
 	jobs chan Job
 	Servers map[string]*ServerMetadata
 	mu sync.RWMutex
+	isOperational bool
 }
 
 type ServerMetadata struct {
@@ -31,6 +31,16 @@ type ServerMetadata struct {
 	maxLoad float64
 }
 
+//GET /health
+func (lb *LoadBalancer) handleHealthCheck(w http.ResponseWriter, r *http.Request) {
+	if !lb.isOperational {
+		http.Error(w, "Server is down", http.StatusServiceUnavailable); return;
+	}
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintln(w, "Server is active!!")
+
+	log.Println(r.Method, r.URL.Path)
+}
 //POST /server
 func (lb *LoadBalancer) handleRegisterServer(w http.ResponseWriter, r *http.Request) {
 	var body map[string]string 
@@ -158,6 +168,7 @@ func (lb *LoadBalancer) pollServerHealth() {
 			}
 			lb.Servers[addr].operational = true
 			lb.mu.RUnlock()
+			log.Printf("polled %s: status=%t", addr, lb.Servers[addr].operational)
 		}
 		time.Sleep(500*time.Millisecond)
 	}
@@ -184,10 +195,12 @@ func (lb *LoadBalancer) pollServerLoad() {
 			res.Body.Close()
 
 			lb.mu.Lock()
-			lb.Servers[addr].currentLoad = status["CurrentRequest"].(float64)
-			lb.Servers[addr].maxLoad = status["MaxInQueue"].(float64)
+			lb.Servers[addr].currentLoad = status["total_reqs"].(float64)
+			lb.Servers[addr].maxLoad = status["max_reqs"].(float64)
 			lb.mu.Unlock()
-		}
+
+			log.Printf("polled %s: load=%.0f/%.0f (%.0f%%)", addr, lb.Servers[addr].currentLoad, lb.Servers[addr].maxLoad, lb.Servers[addr].currentLoad/lb.Servers[addr].maxLoad*100)
+		} 
 		time.Sleep(500*time.Millisecond)
 	}
 }
@@ -198,9 +211,11 @@ func SetupLoadBalancer() {
 
 	lb := &LoadBalancer{
 		Servers: map[string]*ServerMetadata{},
+		isOperational: true,
 	}
 
 	//handle routes
+	mux.HandleFunc("GET /", lb.handleRegisterServer)
 	mux.HandleFunc("POST /server", lb.handleRegisterServer)
 	mux.HandleFunc("DELETE /server", lb.handleDeregisterServer)
 	mux.HandleFunc("/", lb.handleRequest)
@@ -208,7 +223,7 @@ func SetupLoadBalancer() {
 	go lb.pollServerHealth()
 	go lb.pollServerLoad()
 
-	err := http.ListenAndServe(":8090", mux)
+	err := http.ListenAndServe(":8080", mux)
 	
 	if err != nil {
 		log.Fatalln("Server failed to start: ", err)

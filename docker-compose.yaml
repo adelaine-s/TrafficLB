@@ -1,0 +1,75 @@
+services:
+  server1:
+    build: ./server
+    ports:
+      - "9001:9001"
+    environment:
+      - PORT=9001
+      - LB_PORT=${LB_PORT}
+      - LB_HOST=${LB_HOST}
+      - SERVER_NAME=server1
+    healthcheck:
+      test: ["CMD", "curl", "http://localhost:9001/health"]
+      interval: 2s
+      retries: 10
+    depends_on:
+      loadbalancer:
+        condition: service_healthy
+  server2:
+    build: ./server
+    ports:
+      - "9002:9002"
+    environment:
+      - PORT=9002
+      - LB_PORT=${LB_PORT}
+      - LB_HOST=${LB_HOST}
+      - SERVER_NAME=server2
+    healthcheck:
+      test: ["CMD", "curl", "http://localhost:9002/health"]
+      interval: 2s
+      retries: 10
+    depends_on:
+      loadbalancer:
+        condition: service_healthy
+  server3:
+    build: ./server
+    ports:
+      - "9003:9003"
+    environment:
+      - PORT=9003
+      - LB_PORT=${LB_PORT}
+      - LB_HOST=${LB_HOST}
+      - SERVER_NAME=server3
+    healthcheck:
+      test: ["CMD", "curl", "http://localhost:9003/health"]
+      interval: 2s
+      retries: 10
+    depends_on:
+      loadbalancer:
+        condition: service_healthy
+
+  loadbalancer:
+    build: ./loadbalancer
+    ports:
+      - "${LB_PORT}:${LB_PORT}"
+    environment:
+      PORT: ${LB_PORT}
+    healthcheck:
+      test: ["CMD", "curl", "http://localhost:8080/health"]
+      interval: 2s
+      retries: 10
+
+  loadgenerator:
+    build: ./loadgenerator
+    profiles: ["load"]
+    environment:
+      - TARGET=http://${LB_HOST}:${LB_PORT}
+    depends_on:
+      loadbalancer:
+        condition: service_healthy
+      server1:
+        condition: service_healthy
+      server2:
+        condition: service_healthy
+      server3:
+        condition: service_healthy
