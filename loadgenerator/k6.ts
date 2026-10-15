@@ -1,7 +1,7 @@
 import http, { RefinedResponse } from "k6/http";
 import { check } from "k6";
 
-const URL = "http://loadbalancer:8080";
+const URL = "http://loadbalancer:8080/";
 
 export const options = {
   scenarios: {

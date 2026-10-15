@@ -3,7 +3,7 @@ FROM golang:1.26 AS builder
 WORKDIR /src
 
 #install dependencies
-COPY go.mod ./
+COPY go.mod go.sum ./
 RUN go mod download 
 
 #build go program

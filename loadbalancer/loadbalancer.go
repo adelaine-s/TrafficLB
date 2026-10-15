@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 type Job struct {
@@ -88,7 +90,9 @@ func (lb *LoadBalancer) handleDeregisterServer(w http.ResponseWriter, r *http.Re
 }
 
 func (lb *LoadBalancer) handleRequest(w http.ResponseWriter, r *http.Request) {
-	job := Job{w: w, r: r}
+	requestsReceived.Inc()
+	
+	job := Job{w: w, r: r, complete: make(chan struct{})}
 	lb.jobs <- job 
 	<- job.complete
 }
@@ -120,6 +124,9 @@ func (lb *LoadBalancer) processRequest(job Job) {
 
 		proxy := httputil.NewSingleHostReverseProxy(url)
 		proxy.ServeHTTP(job.w, job.r)
+
+		requestsTotal.WithLabelValues(destination).Inc()
+
 		return
 	}
 	fmt.Printf("Reached retry limit, request dropped")
@@ -200,6 +207,8 @@ func (lb *LoadBalancer) pollServerLoad() {
 			lb.mu.Unlock()
 
 			log.Printf("polled %s: load=%.0f/%.0f (%.0f%%)", addr, lb.Servers[addr].currentLoad, lb.Servers[addr].maxLoad, lb.Servers[addr].currentLoad/lb.Servers[addr].maxLoad*100)
+
+			backendLoad.WithLabelValues(addr).Set(lb.Servers[addr].currentLoad)
 		} 
 		time.Sleep(500*time.Millisecond)
 	}
@@ -215,10 +224,11 @@ func SetupLoadBalancer() {
 	}
 
 	//handle routes
-	mux.HandleFunc("GET /", lb.handleRegisterServer)
+	mux.HandleFunc("GET /health", lb.handleHealthCheck)
 	mux.HandleFunc("POST /server", lb.handleRegisterServer)
 	mux.HandleFunc("DELETE /server", lb.handleDeregisterServer)
 	mux.HandleFunc("/", lb.handleRequest)
+	mux.Handle("GET /metrics", promhttp.Handler())
 
 	go lb.pollServerHealth()
 	go lb.pollServerLoad()
